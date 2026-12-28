@@ -1,4 +1,4 @@
-param([switch]$SkipUi,[switch]$ProbeGpu)
+param([switch]$SkipUi,[switch]$ProbeGpu,[switch]$LogicOnly)
 $ErrorActionPreference='Stop'
 $root=$PSScriptRoot
 & "$root\build.ps1"
@@ -8,11 +8,11 @@ $vc=Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
 $fixtureDir=Join-Path $root 'tests\bin';$res=Join-Path $root ('test-results\run-'+[Guid]::NewGuid().ToString('N'))
 foreach($d in @($fixtureDir,$res)){if(!(Test-Path -LiteralPath $d)){New-Item -ItemType Directory -Path $d|Out-Null};if((Get-Item -LiteralPath $d).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unsafe test output'}}
 $bat=Join-Path $root 'obj\build-tests.cmd'
-$lines=@('@echo off',"call ""$vc"" >nul",'if errorlevel 1 exit /b 1',"cd /d ""$root""",'cl /nologo /std:c++17 /EHsc /W4 /O2 /MT /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"obj\Fixture.obj" /Fe"tests\bin\RWFixture.exe" "tests\Fixture.cpp" /link /SUBSYSTEM:WINDOWS user32.lib','if errorlevel 1 exit /b 1','cl /nologo /std:c++17 /EHsc /W4 /O2 /MT /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"obj\\" /Fe"bin\RWCoreTests.exe" "src\Core.cpp" "tests\CoreTests.cpp" /link /SUBSYSTEM:CONSOLE user32.lib psapi.lib advapi32.lib bcrypt.lib wintrust.lib crypt32.lib version.lib setupapi.lib pdh.lib','if errorlevel 1 exit /b 1')
+$lines=@('@echo off',"call ""$vc"" >nul",'if errorlevel 1 exit /b 1',"cd /d ""$root""",'cl /nologo /std:c++17 /EHsc /W4 /O2 /MT /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"obj\Fixture.obj" /Fe"tests\bin\RWFixture.exe" "tests\Fixture.cpp" /link /SUBSYSTEM:WINDOWS user32.lib','if errorlevel 1 exit /b 1','cl /nologo /std:c++17 /EHsc /W4 /O2 /MT /utf-8 /DUNICODE /D_UNICODE /D_WIN32_WINNT=0x0A00 /Fo"obj\\" /Fe"bin\RWCoreTests.exe" "src\Core.cpp" "src\HwinfoProvider.cpp" "tests\CoreTests.cpp" /link /SUBSYSTEM:CONSOLE user32.lib psapi.lib advapi32.lib bcrypt.lib wintrust.lib crypt32.lib version.lib setupapi.lib pdh.lib','if errorlevel 1 exit /b 1')
 [IO.File]::WriteAllLines($bat,$lines,(New-Object Text.UTF8Encoding($false)))
 & cmd.exe /d /c $bat
 if($LASTEXITCODE -ne 0){throw 'Test build failed'}
-$report=& "$root\bin\RWCoreTests.exe" "$fixtureDir\RWFixture.exe" $res
+$extra=@();if($LogicOnly){$extra=@("--logic-only");$SkipUi=$true};$report=& "$root\bin\RWCoreTests.exe" "$fixtureDir\RWFixture.exe" $res @extra
 $code=$LASTEXITCODE
 $report|Set-Content -LiteralPath "$res\core-tests.txt" -Encoding UTF8
 $report

@@ -36,3 +36,5 @@ Add deterministic budget, UMA/non-double-counting, model already loaded, no avai
 - CPU package and unsupported disks/GPUs still require supported vetted providers; no security-policy changes. Full constrained-machine and long-soak gates remain.
 ## 0.2.1 native sensor regression
 - Verify ACPI Kelvin and N/A conversion, distinguish zone vs CPU package in dashboard / tooltip; NVMe returned descriptor and offset bounds, valid composite temperature vs invalid zero; explicitly report partial disk capability. Only authorized aggregate hardware probes. Signing and privileged sensor host remain release gates.
+## 0.3.0 external temperature source
+- Verify exact CPU Package / AMD control and drive primary labels, valid Celsius or Fahrenheit values, duplicate disk groups, no inferred wrong units, stale/missing exports fail closed and synthetic input never implies authenticated provider. Verify actual selected sensor export and runtime resource cost with explicitly approved external package; no registry writes or driver start by ResourceWatcher.

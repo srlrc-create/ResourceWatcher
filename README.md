@@ -2,10 +2,10 @@
 
 A lightweight, open-source Windows utility for hardware temperature monitoring, real-time resource tracking, and safe one-click resource optimization.
 
-**0.2.1 preview: native sensor compatibility.** Native Windows x64 C++17; the default build adds no driver or managed runtime dependency. Still a preview, not a stable hardware-monitoring release.
+**0.3.0 preview: optional external CPU and disk temperature source.** Native Windows x64 C++17; the default build adds no driver or managed runtime dependency. Still a preview, not a stable hardware-monitoring release.
 
 ## Everyday use
-- The default homepage reports live CPU, physical RAM, NVIDIA GPU and VRAM usage. Where the device supports the built-in Windows storage query, it reports the highest valid disk sensor temperature and the count of readable disks. Unknown readings are explicitly unavailable, not zero. ACPI platform thermal zones are shown separately (not CPU package). NVMe health metadata is a read-only storage-temperature fallback. Exact CPU package temperature and broader GPU coverage require a vetted sensor provider; not yet included.
+- The default homepage reports live CPU, physical RAM, NVIDIA GPU and VRAM usage. Where the device supports the built-in Windows storage query, it reports the highest valid disk sensor temperature and the count of readable disks. Unknown readings are explicitly unavailable, not zero. ACPI platform thermal zones are shown separately (not CPU package). NVMe health metadata is a read-only storage-temperature fallback. Exact CPU package / AMD control temperature and additional disk primary temperature can be displayed through the optional HWiNFO Gadget export, when a separately running signed provider has been selected by the user. The default remains native and driver-free. No third-party binary is bundled. Independent signed sensor host and broad GPU coverage remain future work.
 - The notification-area icon shows compact CPU/RAM/GPU/VRAM and available sensor temperatures on hover. Close or minimize the window to remain in the tray; right-click Exit actually quits. The icon may be in Windows' overflow area. The application does not change that system preference.
 - Optimize checks current pressure, only requests normal closure of explicitly approved applications, and reports actual exits/pending/skips. If RAM headroom is sufficient, high CPU is considered only after fresh high-load samples and a measured approved process contribution; no pressure means no closure. There is no clearing of standby RAM or forced termination. Resource details opens Windows Task Manager only on demand.
 - Daily approvals and Resource Guard approvals are separate local encrypted presets. The independent RAM-only Rescue entry uses the daily preset. No auto-start, service, network, telemetry or automatic update.
@@ -27,6 +27,7 @@ Launch `bin\ResourceWatcher.exe` yourself. Portable release includes `ResourceWa
 
 ## Design
 - [Product requirements (中文)](docs/REQUIREMENTS.zh-CN.md)
+- [Optional HWiNFO Gadget source (中文)](docs/HWiNFO-OPTIONAL.zh-CN.md)
 - [0.2.1 native sensor and signing plan (中文)](docs/SENSORS-0.2.1.zh-CN.md)
 - [0.2 dashboard and sensor design (中文)](docs/DASHBOARD-0.2.zh-CN.md)
 - [Architecture and safety](docs/ARCHITECTURE.md)
@@ -35,3 +36,6 @@ Launch `bin\ResourceWatcher.exe` yourself. Portable release includes `ResourceWa
 - [Historical 0.1 evidence](docs/IMPLEMENTATION-0.1.md)
 
 MPL-2.0. See LICENSE and THIRD-PARTY-NOTICES.md.
+
+## Release and privacy policy
+[Code signing policy (pre-application)](CODE-SIGNING.md) · [Privacy](PRIVACY.md) · [Uninstall](UNINSTALL.md). Current release candidates are unsigned; the public CI is intended for verifiable preview builds, not a claim of signed release.

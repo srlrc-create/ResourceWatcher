@@ -1,0 +1,33 @@
+name: Native Windows verification
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unsigned-preview:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and run pure/synthetic logic tests
+        shell: pwsh
+        run: .\test.ps1 -SkipUi -LogicOnly
+      - name: Build explicit portable artifact
+        shell: pwsh
+        run: .\package.ps1
+      - name: Upload unsigned preview for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ResourceWatcher-unsigned-preview
+          path: |
+            release/*.zip
+            release/*.zip.sha256
+            test-results/*/core-tests.txt
+          if-no-files-found: error
+          retention-days: 14
