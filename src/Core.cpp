@@ -182,7 +182,7 @@ ThermalZoneReport ProbeThermalZones(const std::atomic_bool& cancel){
  DWORD bytes=0,count=0;if(PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE,&bytes,&count,nullptr)!=PDH_MORE_DATA||bytes<sizeof(PDH_FMT_COUNTERVALUE_ITEM_W)||bytes>65536||cancel)return r;
  std::vector<BYTE> buffer(bytes);auto entries=reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
  if(PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE,&bytes,&count,entries)!=ERROR_SUCCESS||count>64||size_t(count)>buffer.size()/sizeof(*entries))return r;
- for(DWORD i=0;i<count&&!cancel;++i){const auto &v=entries[i].FmtValue;if(v.CStatus!=PDH_CSTATUS_VALID_DATA&&v.CStatus!=PDH_CSTATUS_NEW_DATA)continue;auto t=KelvinToCelsius(v.doubleValue);if(t){++r.readable;r.maxTemperature=std::max(r.maxTemperature,*t);r.readings.back().temperature=*t;}}
+ for(DWORD i=0;i<count&&!cancel;++i){const auto &v=entries[i].FmtValue;if(v.CStatus!=PDH_CSTATUS_VALID_DATA&&v.CStatus!=PDH_CSTATUS_NEW_DATA)continue;auto t=KelvinToCelsius(v.doubleValue);if(t){++r.readable;r.maxTemperature=std::max(r.maxTemperature,*t);}}
  return r;
 }
 std::optional<int> ParseNvmeHealthTemperature(const void* buf,size_t bytes){
