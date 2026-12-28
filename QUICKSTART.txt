@@ -1,0 +1,14 @@
+ResourceWatcher 0.1.0 · 资源哨兵 AI 资源保障预览
+Windows 10/11 x64. 先解压到有写入权限的文件夹再使用。
+
+1. 打开 ResourceWatcher.exe。无需管理员权限；没有新增驱动或模型。
+2. 选择引擎与模型名称，填写待加载模型的 RAM、VRAM 需求（GiB），系统保底和 GPU 余量可调整。全驻留权重为可选估计，不是模型文件大小的绝对等同。
+3. 点「只读检查」核对当前实际可用量和理论容量。GPU 只支持显式读取已安装的可信 NVIDIA-SMI；其它设备暂显示未知。
+4. 若确有当前资源竞争，点「批准应用」选择自己确认可以正常退出的具体程序。然后「一键保障」只向身份验证成功且非保护范围的批准应用发送正常关闭请求；不强杀，应用自己的保存提示由你处理。容量本来不足 / 数据未知 / 无批准项时不会盲目关闭。预算配置保存在程序目录 data（DPAPI、不可移植到别人的账户）。
+5. 模型已加载时勾选「只检查剩余余量」，不会将整份预算重复扣除。没有直接连接任何模型引擎、token/s 或全驻留保证。
+6. 普通面板慢时，单独双击 ResourceWatcher-Rescue.cmd 或运行 ResourceWatcher.exe --rescue。它只检查 RAM 安全余量，使用已保存名单，不等待显存查询或模型，也不改原模型配置。配置版本冲突时重新打开，拒绝旧名单。
+7. 关闭窗口或托盘退出。软件无开机自启、无自动更新。不要在没有备份/未保存工作的情况下批准程序退出。
+
+注意：当前仅是经过回归的预览；极端 CPU/RAM 压力、真实模型引擎集成、更多 GPU、温度尚待测试。未数字签名；以完整 ZIP SHA-256 和文件清单验证。源代码采用 MPL-2.0。
+
+English: configure manual model RAM/VRAM budget, Check, approve an exact app, then Reserve only if current capacity is short. Impossible/unknown plans close nothing. Rescue checks RAM margin independently. No actual engine control or hard reservation; alpha preview.

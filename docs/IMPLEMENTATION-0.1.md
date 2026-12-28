@@ -1,0 +1,21 @@
+# 0.1.0 preview — implementation and evidence
+Status: manually configured AI Guard prototype. Native Win32/C++17 built with the existing VS 2022 x64 compiler. No driver installed or new dependency downloaded; actual computer applications were not closed during tests.
+
+## Implemented
+- Pure capacity classifier with independent RAM/VRAM budgets, actual current availability and OS/GPU margin; theoretical resident-weight cap where dedicated GPU data is known. CPU-only plan never adds unrelated GPU memory. Already-loaded flag only checks remaining margins, no double subtraction. Unknown data fails closed.
+- Targeted alternative for split/capacity insufficient: show physical upper bounds, possible redistribution quantities when one side has space (requires compatible engine); smaller quantization/model or context/concurrency suggestions when applicable; intentional engine SSD tiering may be slower. No automated model reconfiguration/installation.
+- Core own app asynchronous snapshot, worker-only GPU query and actions, coalescing native message, 2s active / 5s tray, no frequent WMI. Optional running mode uses steady system memory pressure event and PDH provider worker; no process list collection in idle. GPU query only explicitly requested, signed NVIDIA-SMI from exact Windows System32, Nvidia or Microsoft WHCP + signed NVIDIA product metadata verified offline, bounded hidden child, job confined to own child.
+- Exact path/hash approval, same interactive user/session, no elevated or protected/foreground app, process handle + start time/HWND identity recheck; normal close only, finite wait, maximum 5 candidates/3 approved apps. Before every next candidate remeasure feasibility. DPAPI-protected local profile, atomic replacement, monotonic revision conflict rejection, no actions after invalid/corrupt/save conflict. Explicit cancel stops remaining requests. No memory purge/force kill of actual target.
+- Rescue separate process, RAM margin only, same policy and action mutex, no GPU provider or engine, no change to saved model profile. To run independent of main use companion shortcut script or explicit --rescue. No startup or auto launch.
+
+## Verified vs not yet verified
+- Core 21 PASS, 0 FAIL, 0 SKIP on actual development Windows machine: budget cases, unavailable/capacity, native RAM/CPU, protected names, exact test identity, encrypted/modified/stale profile, refused GUI exit, actual graceful exit of test-owned synthetic process, cancel, no-pressure. No real user app or model touched.
+- Actual isolated UI test: impossible read-only flow, responsive cancel while synthetic backend delayed, bilingual synthetic render, max 78 ms heartbeat gap (main; 63 ms in rescue) in the test interval, short 15-second tray-style idle sample approx 12 MiB working set / 2 MiB private and ~0% of one core. This is not a 10-minute/90–100% stressed VM test and does not establish latency on all hardware.
+- Actual NVIDIA read-only provider returned one device on the development PC; no device serial/name or user process log saved in public material. Other GPU types, temperature, engine integrations, disk read attribution and true token/s still not verified.
+- Independent RAM rescue entry and cancel passed the isolated UI test; separate process/mutex, same tested action core, no GPU query. No controlled saturated-system test yet. Do not label release stable until docs/TEST-PLAN.md pressure/long-run and real engine/hardware gates have been met.
+- Model target values manual and advisory, not exclusive reservations. No startup, network, model scan or driver installation. Close UI to exit; tray retained only while process running. Packet not digitally signed in preview; checksum verification recommended.
+
+## Next milestones
+1. Controlled Windows VM high CPU and memory pressure, sensor/provider failure and independent rescue latency, plus 10-minute idle/8-hour soak.
+2. Strata, Ollama, LM Studio read-only approved local integrations with exact versions and schema; engine-specific real model sizing, hard-page versus deliberate SSD streaming, decode speed attribution only with evidence.
+3. Temperature backend audit and real CPU/GPU/SSD compatibility; multiple GPU and UMA handling. Improve process summary, user-approved action result timeline and before/after 5/30/60s sampling once tested. No universal claim of improvement.
