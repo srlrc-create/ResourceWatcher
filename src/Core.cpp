@@ -20,6 +20,9 @@
 #include <setupapi.h>
 #include <winioctl.h>
 #include <ntddstor.h>
+#include <nvme.h>
+#include <pdh.h>
+#include <pdhmsg.h>
 namespace rw {
 struct Handle {HANDLE h=nullptr;explicit Handle(HANDLE v=nullptr):h(v){}~Handle(){if(h&&h!=INVALID_HANDLE_VALUE)CloseHandle(h);}Handle(const Handle&)=delete;Handle& operator=(const Handle&)=delete;bool ok()const{return h&&h!=INVALID_HANDLE_VALUE;}};
 static uint64_t Ft(const FILETIME& f){return (uint64_t(f.dwHighDateTime)<<32)|f.dwLowDateTime;}
@@ -169,6 +172,42 @@ GpuReport ProbeNvidia(const std::atomic_bool& cancel){
  return ParseNvidiaCsv(data);
 }
 // Only device metadata temperature IOCTL; no sector reads, drive contents or SMART write.
+// ACPI thermal zones are physical platform regions, not verified CPU die sensors.
+std::optional<int> KelvinToCelsius(double k){if(!std::isfinite(k)||k<233.15||k>398.15)return {};return static_cast<int>(std::lround(k-273.15));}
+ThermalZoneReport ProbeThermalZones(const std::atomic_bool& cancel){
+ ThermalZoneReport r;if(cancel)return r;PDH_HQUERY q=nullptr;PDH_HCOUNTER counter=nullptr;
+ if(PdhOpenQueryW(nullptr,0,&q)!=ERROR_SUCCESS)return r;
+ struct CloseQuery{PDH_HQUERY q;~CloseQuery(){PdhCloseQuery(q);}} close{q};
+ if(PdhAddEnglishCounterW(q,L"\\Thermal Zone Information(*)\\Temperature",0,&counter)!=ERROR_SUCCESS||cancel||PdhCollectQueryData(q)!=ERROR_SUCCESS)return r;
+ DWORD bytes=0,count=0;if(PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE,&bytes,&count,nullptr)!=PDH_MORE_DATA||bytes<sizeof(PDH_FMT_COUNTERVALUE_ITEM_W)||bytes>65536||cancel)return r;
+ std::vector<BYTE> buffer(bytes);auto entries=reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
+ if(PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE,&bytes,&count,entries)!=ERROR_SUCCESS||count>64||size_t(count)>buffer.size()/sizeof(*entries))return r;
+ for(DWORD i=0;i<count&&!cancel;++i){const auto &v=entries[i].FmtValue;if(v.CStatus!=PDH_CSTATUS_VALID_DATA&&v.CStatus!=PDH_CSTATUS_NEW_DATA)continue;auto t=KelvinToCelsius(v.doubleValue);if(t){++r.readable;r.maxTemperature=std::max(r.maxTemperature,*t);}}
+ return r;
+}
+std::optional<int> ParseNvmeHealthTemperature(const void* buf,size_t bytes){
+ if(!buf||bytes<sizeof(STORAGE_PROTOCOL_DATA_DESCRIPTOR))return {};
+ const auto* d=static_cast<const STORAGE_PROTOCOL_DATA_DESCRIPTOR*>(buf);const auto& p=d->ProtocolSpecificData;
+ if(d->Version!=sizeof(STORAGE_PROTOCOL_DATA_DESCRIPTOR)||d->Size!=sizeof(STORAGE_PROTOCOL_DATA_DESCRIPTOR)||p.ProtocolType!=ProtocolTypeNvme||p.DataType!=NVMeDataTypeLogPage||p.ProtocolDataOffset<sizeof(p)||p.ProtocolDataLength<sizeof(NVME_HEALTH_INFO_LOG))return {};
+ const size_t base=FIELD_OFFSET(STORAGE_PROTOCOL_DATA_DESCRIPTOR,ProtocolSpecificData);if(base>bytes||p.ProtocolDataOffset>bytes-base||p.ProtocolDataLength>bytes-base-p.ProtocolDataOffset)return {};
+ const auto* log=reinterpret_cast<const NVME_HEALTH_INFO_LOG*>(static_cast<const BYTE*>(buf)+base+p.ProtocolDataOffset);
+ return KelvinToCelsius((unsigned(log->Temperature[1])<<8)|log->Temperature[0]);
+}
+static bool ReadStorageMetadata(HANDLE disk,void* in,DWORD inSize,void* out,DWORD outSize,DWORD& returned,const std::atomic_bool& cancel){
+ if(cancel)return false;Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event.ok())return false;
+ OVERLAPPED ov{};ov.hEvent=event.h;returned=0;
+ BOOL ok=DeviceIoControl(disk,IOCTL_STORAGE_QUERY_PROPERTY,in,inSize,out,outSize,&returned,&ov);
+ if(!ok&&GetLastError()==ERROR_IO_PENDING){DWORD w=WaitForSingleObject(event.h,700);if(w==WAIT_OBJECT_0)ok=GetOverlappedResult(disk,&ov,&returned,FALSE);else{CancelIoEx(disk,&ov);GetOverlappedResult(disk,&ov,&returned,TRUE);return false;}}
+ return ok&&returned<=outSize&&!cancel;
+}
+static std::optional<int> ProbeNvmeTemperature(HANDLE disk,const std::atomic_bool& cancel){
+ // Only the standard NVMe health metadata request: no raw sectors, feature changes, or pass-through commands.
+ alignas(STORAGE_PROTOCOL_DATA_DESCRIPTOR) std::array<BYTE,offsetof(STORAGE_PROPERTY_QUERY,AdditionalParameters)+sizeof(STORAGE_PROTOCOL_SPECIFIC_DATA)+sizeof(NVME_HEALTH_INFO_LOG)> data{};
+ auto q=reinterpret_cast<STORAGE_PROPERTY_QUERY*>(data.data());q->PropertyId=StorageDeviceProtocolSpecificProperty;q->QueryType=PropertyStandardQuery;
+ auto p=reinterpret_cast<STORAGE_PROTOCOL_SPECIFIC_DATA*>(q->AdditionalParameters);p->ProtocolType=ProtocolTypeNvme;p->DataType=NVMeDataTypeLogPage;p->ProtocolDataRequestValue=NVME_LOG_PAGE_HEALTH_INFO;p->ProtocolDataOffset=sizeof(*p);p->ProtocolDataLength=sizeof(NVME_HEALTH_INFO_LOG);DWORD returned=0;
+ if(!ReadStorageMetadata(disk,data.data(),static_cast<DWORD>(data.size()),data.data(),static_cast<DWORD>(data.size()),returned,cancel))return {};
+ return ParseNvmeHealthTemperature(data.data(),returned);
+}
 std::optional<int> ParseDiskTemperature(const void* buf,size_t bytes){
  if(!buf||bytes<FIELD_OFFSET(STORAGE_TEMPERATURE_DATA_DESCRIPTOR,TemperatureInfo))return {};
  const auto* d=static_cast<const STORAGE_TEMPERATURE_DATA_DESCRIPTOR*>(buf);
@@ -191,12 +230,12 @@ DiskReport ProbeDiskTemperatures(const std::atomic_bool& cancel){
   // Zero requested data-access rights, metadata only. The worker is isolated
   // from the UI; a stuck device cannot stall the sampler or safety actions.
   Handle disk(CreateFileW(detail->DevicePath,0,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
-  if(!disk.ok())continue;Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event.ok())continue;
+  if(!disk.ok())continue;
   STORAGE_PROPERTY_QUERY q{};q.PropertyId=StorageDeviceTemperatureProperty;q.QueryType=PropertyStandardQuery;
-  alignas(STORAGE_TEMPERATURE_DATA_DESCRIPTOR) std::array<BYTE,4096> output{};OVERLAPPED ov{};ov.hEvent=event.h;DWORD returned=0;
-  BOOL ok=DeviceIoControl(disk.h,IOCTL_STORAGE_QUERY_PROPERTY,&q,sizeof(q),output.data(),static_cast<DWORD>(output.size()),&returned,&ov);
-  if(!ok&&GetLastError()==ERROR_IO_PENDING){DWORD w=WaitForSingleObject(event.h,700);if(w==WAIT_OBJECT_0)ok=GetOverlappedResult(disk.h,&ov,&returned,FALSE);else{CancelIoEx(disk.h,&ov);GetOverlappedResult(disk.h,&ov,&returned,TRUE);continue;}}
-  if(!ok||returned>output.size())continue;auto t=ParseDiskTemperature(output.data(),returned);if(t){++r.readable;r.maxTemperature=std::max(r.maxTemperature,*t);}
+  alignas(STORAGE_TEMPERATURE_DATA_DESCRIPTOR) std::array<BYTE,4096> output{};DWORD returned=0;
+  std::optional<int> t;if(ReadStorageMetadata(disk.h,&q,sizeof(q),output.data(),static_cast<DWORD>(output.size()),returned,cancel))t=ParseDiskTemperature(output.data(),returned);
+  if(!t&&!cancel)t=ProbeNvmeTemperature(disk.h,cancel);
+  if(t){++r.readable;r.maxTemperature=std::max(r.maxTemperature,*t);}
  }
  return r;
 }

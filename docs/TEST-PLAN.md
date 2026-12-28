@@ -34,3 +34,5 @@ Add deterministic budget, UMA/non-double-counting, model already loaded, no avai
 - GPU parser preserves unknown and real zero, storage provider bounds descriptors and rejects missing sentinel. Real provider checks report aggregate availability only.
 - Close-to-tray, minimize-to-tray, right-click Exit, Explorer re-registration, fresh tooltip; actual Windows Shell_NotifyIcon registration/modify test and synthetic off-screen hide/restore. Verify visible hover/overflow with user feedback.
 - CPU package and unsupported disks/GPUs still require supported vetted providers; no security-policy changes. Full constrained-machine and long-soak gates remain.
+## 0.2.1 native sensor regression
+- Verify ACPI Kelvin and N/A conversion, distinguish zone vs CPU package in dashboard / tooltip; NVMe returned descriptor and offset bounds, valid composite temperature vs invalid zero; explicitly report partial disk capability. Only authorized aggregate hardware probes. Signing and privileged sensor host remain release gates.

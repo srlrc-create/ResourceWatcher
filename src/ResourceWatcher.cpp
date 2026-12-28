@@ -30,7 +30,7 @@ struct State {
  std::vector<HWND> labels,staticControls,guardControls,dailyControls;HWND modeButton=nullptr,targetButton=nullptr,taskButton=nullptr,telemetryButton=nullptr,overviewNote=nullptr;std::array<HWND,4> cards{},bars{};Profile profile,dailyProfile,guardProfile;bool guard=false;std::wstring profileFile;bool rescue=false,english=false,allowTray=true,uiTest=false,trayTest=false,testPassed=false;
  DWORD protectedPid=0;std::atomic_bool stop{false},busy{false},cancel{false},visible{true},snapshotPending{false},resultPending{false};
  std::atomic_bool pressureEnabled{false},pressureWorker{false};std::atomic<double> hardReads{-1};std::atomic<ULONGLONG> hardAt{0};std::mutex snapMutex,resultMutex;Snapshot snap;Result result;Gpu lastGpu;ULONGLONG gpuAt=0;
- std::atomic_bool telemetryBusy{false},diskBusy{false};std::mutex diskMutex;DiskReport disk;ULONGLONG diskAt=0,diskNext=0;std::mutex telemetryMutex;Gpu telemetry;ULONGLONG telemetryAt=0,telemetryNext=0;int lowCount=0;bool notified=false;NOTIFYICONDATAW tray{};bool trayAdded=false;
+ std::atomic_bool telemetryBusy{false},diskBusy{false},thermalBusy{false};std::mutex thermalMutex;ThermalZoneReport thermal;ULONGLONG thermalAt=0,thermalNext=0;std::mutex diskMutex;DiskReport disk;ULONGLONG diskAt=0,diskNext=0;std::mutex telemetryMutex;Gpu telemetry;ULONGLONG telemetryAt=0,telemetryNext=0;int lowCount=0;bool notified=false;NOTIFYICONDATAW tray{};bool trayAdded=false;
  // Process-lifetime state: detached workers never access deleted UI objects; close signals cancel.
 };
 State* a=nullptr;UINT taskbarCreated=0;void AddTray();
@@ -149,7 +149,7 @@ void RefreshSnapshot(){
 void TrayMenu(){POINT p{};GetCursorPos(&p);HMENU m=CreatePopupMenu();AppendMenuW(m,MF_STRING,ID_HOME,L(L"打开监控面板",L"Hardware monitor").c_str());AppendMenuW(m,MF_STRING,ID_OPTIMIZE,L(L"一键优化",L"Optimize").c_str());AppendMenuW(m,MF_STRING,ID_GUARD_OPEN,L(L"资源保障…",L"Resource guard…").c_str());AppendMenuW(m,MF_STRING,ID_RESCUE,L(L"独立应急入口",L"Rescue").c_str());AppendMenuW(m,MF_SEPARATOR,0,nullptr);AppendMenuW(m,MF_STRING,ID_EXIT,L(L"退出",L"Exit").c_str());SetForegroundWindow(a->w);auto c=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,a->w,nullptr);DestroyMenu(m);if(c)PostMessageW(a->w,WM_COMMAND,c,0);PostMessageW(a->w,WM_NULL,0,0);}
 void ShowPanel(){ShowWindow(a->w,SW_SHOW);ShowWindow(a->w,SW_RESTORE);SetForegroundWindow(a->w);a->visible=true;RefreshSnapshot();}
 void Texts(){
- Set(a->w,a->rescue?L(L"ResourceWatcher 0.2.0 · 应急资源保障（预览）",L"ResourceWatcher 0.2.0 · Rescue (preview)"):L(L"ResourceWatcher 0.2.0 · 资源哨兵（预览）",L"ResourceWatcher 0.2.0 · Resource monitor (preview)"));
+ Set(a->w,a->rescue?L(L"ResourceWatcher 0.2.1 · 应急资源保障（预览）",L"ResourceWatcher 0.2.1 · Rescue (preview)"):L(L"ResourceWatcher 0.2.1 · 资源哨兵（预览）",L"ResourceWatcher 0.2.1 · Resource monitor (preview)"));
  Set(a->header,a->rescue?L(L"应急 · RAM 余量保障",L"Rescue · RAM margin"):(a->guard?L(L"资源保障",L"Resource Guard"):L(L"硬件与资源监控",L"Hardware and resources")));const std::wstring ls[]={L(L"模型名称",L"Model"),L(L"引擎",L"Engine"),L(L"RAM 目标 (GiB)",L"RAM target (GiB)"),L(L"VRAM 目标 (GiB)",L"VRAM target (GiB)"),L(L"系统保底 (GiB)",L"OS margin (GiB)"),L(L"显存余量 (GiB)",L"GPU margin (GiB)"),L(L"全驻留权重 (可选 GiB)",L"Resident weights (optional GiB)"),L(L"GPU 编号",L"GPU index"),L(L"仅关闭已批准应用（最多 3 个）",L"Only approved applications (max 3)"),L(L"一键保障先预检；硬件容量不足不关闭任何软件。",L"Reserve checks capacity first; impossible plans close nothing.")};
  for(size_t i=0;i<a->labels.size()&&i<10;i++)Set(a->labels[i],ls[i]);
  Set(a->running,L(L"目标正在运行：只检查剩余余量",L"Already running: check margins only"));Set(a->add,L(L"批准应用",L"Approve"));Set(a->remove,L(L"移除",L"Remove"));Set(a->save,L(L"保存配置",L"Save"));Set(a->check,L(L"只读检查",L"Check"));Set(a->apply,a->rescue?L(L"应急优化",L"Optimize RAM"):a->guard?L(L"一键保障",L"Reserve"):L(L"一键优化",L"Optimize"));Set(a->cancelButton,L(L"取消",L"Cancel"));Set(a->rescueButton,L(L"应急入口",L"Rescue"));Set(a->langButton,a->english?L"中文":L"EN");Set(a->gpuButton,L(L"检测显存",L"Probe GPU"));
@@ -182,8 +182,13 @@ void DiskTelemetryRequest(bool force){
  if(a->rescue||a->uiTest||a->stop||a->diskBusy||(!force&&GetTickCount64()<a->diskNext))return;
  a->diskBusy=true;a->diskNext=GetTickCount64()+60000;try{std::thread([](){DiskReport d;try{d=ProbeDiskTemperatures(a->stop);}catch(...){} {std::lock_guard<std::mutex> l(a->diskMutex);a->disk=d;a->diskAt=GetTickCount64();}a->diskBusy=false;if(!a->stop)PostMessageW(a->w,WM_TELEMETRY,0,0);}).detach();}catch(...){a->diskBusy=false;}
 }
+void ThermalTelemetryRequest(bool force){
+ if(a->rescue||a->uiTest||a->stop||a->thermalBusy||(!force&&GetTickCount64()<a->thermalNext))return;
+ a->thermalBusy=true;a->thermalNext=GetTickCount64()+15000;
+ try{std::thread([](){ThermalZoneReport r;try{r=ProbeThermalZones(a->stop);}catch(...){} {std::lock_guard<std::mutex> l(a->thermalMutex);a->thermal=r;a->thermalAt=GetTickCount64();}a->thermalBusy=false;if(!a->stop)PostMessageW(a->w,WM_TELEMETRY,0,0);}).detach();}catch(...){a->thermalBusy=false;}
+}
 void TelemetryRequest(bool force){
- DiskTelemetryRequest(force);
+ ThermalTelemetryRequest(force);DiskTelemetryRequest(force);
  if(a->rescue||a->uiTest||a->stop||a->busy||a->telemetryBusy||(!force&&GetTickCount64()<a->telemetryNext))return;
  a->telemetryBusy=true;a->telemetryNext=GetTickCount64()+20000;
  try{std::thread([](){Gpu g;try{auto q=ProbeNvidia(a->stop);if(!q.devices.empty())g=q.devices.front();}catch(...){}
@@ -193,9 +198,10 @@ void UpdateDashboard(const Snapshot& s){
  if(a->rescue)return;
  Gpu g;ULONGLONG at=0;if(a->telemetryMutex.try_lock()){g=a->telemetry;at=a->telemetryAt;a->telemetryMutex.unlock();}
  DiskReport disk;ULONGLONG diskAt=0;if(a->diskMutex.try_lock()){disk=a->disk;diskAt=a->diskAt;a->diskMutex.unlock();}bool diskKnown=disk.readable&&diskAt&&GetTickCount64()-diskAt<120000;std::wstring diskTemp=diskKnown?std::to_wstring(disk.maxTemperature)+L"°C":L"--";
+ ThermalZoneReport thermal;ULONGLONG thermalAt=0;if(a->thermalMutex.try_lock()){thermal=a->thermal;thermalAt=a->thermalAt;a->thermalMutex.unlock();}bool thermalKnown=thermal.readable&&thermalAt&&GetTickCount64()-thermalAt<45000;std::wstring zone=thermalKnown?std::to_wstring(thermal.maxTemperature)+L"°C":L"--";
  bool stale=!at||GetTickCount64()-at>45000;bool known=g.valid&&!stale;double ram=s.ram.valid?MemoryPercent(s.ram.total,s.ram.available):-1.,vram=known?MemoryPercent(g.total,g.available):-1.,gpu=known&&g.utilization>=0?g.utilization:-1.;
  std::wstring temp=known&&g.temperature>=0?std::to_wstring(g.temperature)+L"°C":L"--";
- std::wstring cpu=L"CPU "+Percent(s.cpu)+L"  |  "+L(L"温度 --",L"Temp --");
+ std::wstring cpu=L"CPU "+Percent(s.cpu)+L"  |  "+L(L"封装温度 --",L"Package temp --");
  std::wstring mem=L(L"内存 ",L"RAM ")+Percent(ram);
  if(s.ram.valid&&s.ram.available<=s.ram.total)mem+=L"  ("+GiBText(s.ram.total-s.ram.available)+L" / "+GiBText(s.ram.total)+L")";
  std::wstring gpuLabel=L"GPU "+Percent(gpu)+L"  |  "+L(L"温度 ",L"Temp ")+temp;
@@ -205,11 +211,11 @@ void UpdateDashboard(const Snapshot& s){
   double values[]={s.cpu,ram,gpu,vram};std::wstring names[]={cpu,mem,gpuLabel,vramLabel};
   for(int i=0;i<4;i++){if(a->cards[i])Set(a->cards[i],names[i]);if(a->bars[i]){ShowWindow(a->bars[i],values[i]>=0?SW_SHOW:SW_HIDE);if(values[i]>=0)SendMessageW(a->bars[i],PBM_SETPOS,static_cast<WPARAM>(std::lround(values[i])),0);}}
   Set(a->stats,s.low?L(L"系统内存压力偏高 · 先检查，再安全优化",L"System memory pressure · check before optimizing"):L(L"实时系统快照 · 可用内存 ",L"Live system snapshot · available RAM ")+(s.ram.valid?GiBText(s.ram.available):L"--"));
-  Set(a->overviewNote,L(L"CPU 温度：待传感器支持  |  磁盘最高温度 ",L"CPU temp: sensor pending  |  Highest disk temp ")+diskTemp+(diskKnown?L" ("+std::to_wstring(disk.readable)+L"/"+std::to_wstring(disk.devices)+L")":a->diskBusy?L(L"（读取中）",L" (reading)"):L(L"（未获取）",L" (unavailable)")));
+  Set(a->overviewNote,L(L"ACPI 热区（非 CPU 封装）",L"ACPI zone (not CPU package) ")+zone+L(L"  |  磁盘最高 ",L"  |  Disk max ")+diskTemp+(diskKnown?L" ("+std::to_wstring(disk.readable)+L"/"+std::to_wstring(disk.devices)+L")":a->diskBusy?L(L"（读取中）",L" (reading)"):L(L"（未获取）",L" (unavailable)")));
  }
  if(a->trayAdded){
-  std::wstring t=L"CPU "+Percent(s.cpu)+L" ("+L(L"温度 --",L"temp --")+L")\n"+L(L"内存 ",L"RAM ")+Percent(ram)+L"\nGPU "+Percent(gpu)+L" ("+temp+L") · "+L(L"显存 ",L"VRAM ")+Percent(vram);
-  t+=L"\n"+L(L"磁盘最高 ",L"Disk max ")+diskTemp;if(!known)t+=L(L" · 显卡待更新",L" · GPU pending");
+  std::wstring t=L"CPU "+Percent(s.cpu)+L" ("+L(L"封装 --",L"package --")+L")\n"+L(L"内存 ",L"RAM ")+Percent(ram)+L"\nGPU "+Percent(gpu)+L" ("+temp+L") · "+L(L"显存 ",L"VRAM ")+Percent(vram);
+  t+=L"\n"+L(L"热区 ",L"ACPI zone ")+zone+L" · "+L(L"磁盘最高 ",L"Disk max ")+diskTemp;if(!known)t+=L(L" · 显卡待更新",L" · GPU pending");
   wcsncpy_s(a->tray.szTip,t.c_str(),_TRUNCATE);a->tray.uFlags=NIF_TIP;Shell_NotifyIconW(NIM_MODIFY,&a->tray);
  }
 }
@@ -244,7 +250,7 @@ void TestTick(){
  static int phase=0;static ULONGLONG start=GetTickCount64(),phaseTime=0,last=0,maxGap=0;static int heartbeats=0;static uint64_t cpuBegin=0;static bool ok=true;static std::string report;
  auto now=GetTickCount64();if(now-start>45000){report+="FAIL UI test deadline\n";ok=false;phase=4;}
  if(phase==0){
-  if(!a->rescue){a->trayAdded=true;SendMessageW(a->w,WM_CLOSE,0,0);if(IsWindow(a->w)&&!IsWindowVisible(a->w)&&!a->stop){report+="PASS close hides to tray without exit\n";}else{report+="FAIL close should hide to tray\n";ok=false;}a->trayAdded=false;ShowWindow(a->w,SW_SHOWNOACTIVATE);a->visible=true;if(a->guard||IsWindowVisible(a->model)||!IsWindowVisible(a->cards[0])){report+="FAIL dashboard default\n";ok=false;}else report+="PASS dashboard default, advanced controls hidden\n";{std::lock_guard<std::mutex> l(a->telemetryMutex);a->telemetry={true,0,8192,4096,57,38};a->telemetryAt=GetTickCount64();}{std::lock_guard<std::mutex> l(a->diskMutex);a->disk={2,2,42};a->diskAt=GetTickCount64();}UpdateDashboard(Snapshot{Ram{true,32768,12288,21000,48000},35.,GetTickCount64(),false});if(!SaveOwnBitmap(BasePath()+L"\\dashboard-test-zh.bmp")){report+="FAIL dashboard render\n";ok=false;}ShowMode(true);if(!a->guard||!IsWindowVisible(a->model)||IsWindowVisible(a->cards[0])){report+="FAIL resource guard switch\n";ok=false;}else report+="PASS resource guard switch\n";SendMessageW(a->engine,CB_SETCURSEL,5,0);ShowMode(true,false);if(IsWindowVisible(a->weights)||!IsWindowVisible(a->targetButton)){report+="FAIL game scene controls\n";ok=false;}else report+="PASS game scene controls\n";Set(a->model,L"C:\\Synthetic\\mygame.exe");Set(a->ram,L"8");Profile generic;if(!ReadInputs(generic,true)||!IsGeneralScene(generic)||generic.budget.weights!=0){report+="FAIL game target budget\n";ok=false;}else report+="PASS game target budget\n";ShowMode(false);if(a->profile.engine!=L"Daily"||a->profile.model!=L"Daily"){report+="FAIL independent daily preset\n";ok=false;}else report+="PASS independent daily preset\n";ShowMode(true);SendMessageW(a->engine,CB_SETCURSEL,0,0);ShowMode(true,false);}
+  if(!a->rescue){a->trayAdded=true;SendMessageW(a->w,WM_CLOSE,0,0);if(IsWindow(a->w)&&!IsWindowVisible(a->w)&&!a->stop){report+="PASS close hides to tray without exit\n";}else{report+="FAIL close should hide to tray\n";ok=false;}a->trayAdded=false;ShowWindow(a->w,SW_SHOWNOACTIVATE);a->visible=true;if(a->guard||IsWindowVisible(a->model)||!IsWindowVisible(a->cards[0])){report+="FAIL dashboard default\n";ok=false;}else report+="PASS dashboard default, advanced controls hidden\n";{std::lock_guard<std::mutex> l(a->telemetryMutex);a->telemetry={true,0,8192,4096,57,38};a->telemetryAt=GetTickCount64();}{std::lock_guard<std::mutex> l(a->diskMutex);a->disk={2,2,42};a->diskAt=GetTickCount64();}{std::lock_guard<std::mutex> l(a->thermalMutex);a->thermal={1,61};a->thermalAt=GetTickCount64();}UpdateDashboard(Snapshot{Ram{true,32768,12288,21000,48000},35.,GetTickCount64(),false});if(Txt(a->cards[0]).find(L"封装温度 --")==std::wstring::npos||Txt(a->overviewNote).find(L"非 CPU 封装")==std::wstring::npos||Txt(a->overviewNote).find(L"61°C")==std::wstring::npos){report+="FAIL thermal zone not distinct from CPU package\n";ok=false;}else report+="PASS thermal zone separate from unknown CPU package\n";if(!SaveOwnBitmap(BasePath()+L"\\dashboard-test-zh.bmp")){report+="FAIL dashboard render\n";ok=false;}ShowMode(true);if(!a->guard||!IsWindowVisible(a->model)||IsWindowVisible(a->cards[0])){report+="FAIL resource guard switch\n";ok=false;}else report+="PASS resource guard switch\n";SendMessageW(a->engine,CB_SETCURSEL,5,0);ShowMode(true,false);if(IsWindowVisible(a->weights)||!IsWindowVisible(a->targetButton)){report+="FAIL game scene controls\n";ok=false;}else report+="PASS game scene controls\n";Set(a->model,L"C:\\Synthetic\\mygame.exe");Set(a->ram,L"8");Profile generic;if(!ReadInputs(generic,true)||!IsGeneralScene(generic)||generic.budget.weights!=0){report+="FAIL game target budget\n";ok=false;}else report+="PASS game target budget\n";ShowMode(false);if(a->profile.engine!=L"Daily"||a->profile.model!=L"Daily"){report+="FAIL independent daily preset\n";ok=false;}else report+="PASS independent daily preset\n";ShowMode(true);SendMessageW(a->engine,CB_SETCURSEL,0,0);ShowMode(true,false);}
   Set(a->model,L"Synthetic 35B");Set(a->ram,L"65536");Set(a->vram,L"0");Set(a->weights,L"0");Set(a->os,L"4");Check(false);phase=1;return;
  }
  if(phase==1&&!a->busy){

@@ -2,10 +2,10 @@
 
 A lightweight, open-source Windows utility for hardware temperature monitoring, real-time resource tracking, and safe one-click resource optimization.
 
-**0.2.0 preview: hardware monitor first.** Native Windows x64 C++17; the default build adds no driver or managed runtime dependency. Still a preview, not a stable hardware-monitoring release.
+**0.2.1 preview: native sensor compatibility.** Native Windows x64 C++17; the default build adds no driver or managed runtime dependency. Still a preview, not a stable hardware-monitoring release.
 
 ## Everyday use
-- The default homepage reports live CPU, physical RAM, NVIDIA GPU and VRAM usage. Where the device supports the built-in Windows storage query, it reports the highest valid disk sensor temperature and the count of readable disks. Unknown readings are explicitly unavailable, not zero. CPU package temperature and broader GPU coverage require an additional vetted sensor provider; not yet included.
+- The default homepage reports live CPU, physical RAM, NVIDIA GPU and VRAM usage. Where the device supports the built-in Windows storage query, it reports the highest valid disk sensor temperature and the count of readable disks. Unknown readings are explicitly unavailable, not zero. ACPI platform thermal zones are shown separately (not CPU package). NVMe health metadata is a read-only storage-temperature fallback. Exact CPU package temperature and broader GPU coverage require a vetted sensor provider; not yet included.
 - The notification-area icon shows compact CPU/RAM/GPU/VRAM and available sensor temperatures on hover. Close or minimize the window to remain in the tray; right-click Exit actually quits. The icon may be in Windows' overflow area. The application does not change that system preference.
 - Optimize checks current pressure, only requests normal closure of explicitly approved applications, and reports actual exits/pending/skips. If RAM headroom is sufficient, high CPU is considered only after fresh high-load samples and a measured approved process contribution; no pressure means no closure. There is no clearing of standby RAM or forced termination. Resource details opens Windows Task Manager only on demand.
 - Daily approvals and Resource Guard approvals are separate local encrypted presets. The independent RAM-only Rescue entry uses the daily preset. No auto-start, service, network, telemetry or automatic update.
@@ -27,6 +27,7 @@ Launch `bin\ResourceWatcher.exe` yourself. Portable release includes `ResourceWa
 
 ## Design
 - [Product requirements (中文)](docs/REQUIREMENTS.zh-CN.md)
+- [0.2.1 native sensor and signing plan (中文)](docs/SENSORS-0.2.1.zh-CN.md)
 - [0.2 dashboard and sensor design (中文)](docs/DASHBOARD-0.2.zh-CN.md)
 - [Architecture and safety](docs/ARCHITECTURE.md)
 - [Verification and release gates](docs/TEST-PLAN.md)
