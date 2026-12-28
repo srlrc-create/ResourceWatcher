@@ -17,6 +17,9 @@
 #include <memory>
 #include <functional>
 #include <thread>
+#include <setupapi.h>
+#include <winioctl.h>
+#include <ntddstor.h>
 namespace rw {
 struct Handle {HANDLE h=nullptr;explicit Handle(HANDLE v=nullptr):h(v){}~Handle(){if(h&&h!=INVALID_HANDLE_VALUE)CloseHandle(h);}Handle(const Handle&)=delete;Handle& operator=(const Handle&)=delete;bool ok()const{return h&&h!=INVALID_HANDLE_VALUE;}};
 static uint64_t Ft(const FILETIME& f){return (uint64_t(f.dwHighDateTime)<<32)|f.dwLowDateTime;}
@@ -40,6 +43,10 @@ std::wstring GiBText(MiB m){std::wostringstream o;o<<std::fixed<<std::setprecisi
 Ram ReadRam(){MEMORYSTATUSEX m{};m.dwLength=sizeof(m);PERFORMANCE_INFORMATION p{};p.cb=sizeof(p);if(!GlobalMemoryStatusEx(&m))return {};Ram r{true,m.ullTotalPhys/1048576,m.ullAvailPhys/1048576,0,0};if(GetPerformanceInfo(&p,sizeof(p))){r.committed=uint64_t(p.CommitTotal)*p.PageSize/1048576;r.commitLimit=uint64_t(p.CommitLimit)*p.PageSize/1048576;}return r;}
 CpuSample ReadCpu(){if(GetActiveProcessorGroupCount()>1)return {};FILETIME i{},k{},u{};if(!GetSystemTimes(&i,&k,&u))return {};return {Ft(i),Ft(k),Ft(u),true};}
 double CpuPercent(const CpuSample&a,const CpuSample&b){if(!a.valid||!b.valid||b.idle<a.idle||b.kernel<a.kernel||b.user<a.user)return -1.;auto i=b.idle-a.idle,k=b.kernel-a.kernel,u=b.user-a.user,t=k+u;if(!t||i>t)return -1.;return 100.*double(t-i)/double(t);}
+bool CpuPressure(double value){return value>=90.&&value<=100.;}
+double CpuContribution(const CpuSample& a,const CpuSample& b,uint64_t processTicks){if(!a.valid||!b.valid||b.kernel<a.kernel||b.user<a.user)return -1.;uint64_t total=(b.kernel-a.kernel)+(b.user-a.user);return total&&processTicks<=total?100.*double(processTicks)/double(total):-1.;}
+static bool WaitSample(const std::atomic_bool& cancel){for(int i=0;i<14;i++){if(cancel)return false;Sleep(50);}return !cancel;}
+double SampleCpuLoad(const std::atomic_bool& cancel){auto start=ReadCpu();if(!WaitSample(cancel))return -1.;return CpuPercent(start,ReadCpu());}
 static std::wstring Lower(std::wstring x){for(auto& c:x)c=static_cast<wchar_t>(towlower(c));return x;}
 std::wstring FileName(const std::wstring& s){auto n=s.find_last_of(L"\\/");return n==std::wstring::npos?s:s.substr(n+1);}
 std::wstring BasePath(){std::vector<wchar_t> p(32768);DWORD n=GetModuleFileNameW(nullptr,p.data(),static_cast<DWORD>(p.size()));if(!n||n>=p.size())return L"";std::wstring v(p.data(),n);return v.substr(0,v.find_last_of(L'\\'));}
@@ -84,6 +91,14 @@ static bool SameUser(DWORD pid,HANDLE proc){
  auto sid=[](HANDLE h){DWORD l=0;GetTokenInformation(h,TokenUser,nullptr,0,&l);std::vector<BYTE> v;if(l<=0||l>65536)return v;v.resize(l);if(!GetTokenInformation(h,TokenUser,v.data(),l,&l))v.clear();return v;};
  auto x=sid(target.h),y=sid(self.h);if(x.empty()||y.empty())return false;return EqualSid(reinterpret_cast<TOKEN_USER*>(x.data())->User.Sid,reinterpret_cast<TOKEN_USER*>(y.data())->User.Sid)!=FALSE;
 }
+bool ApprovedHeavyCpu(DWORD pid,const std::atomic_bool& cancel){
+ if(cancel||!pid||pid==GetCurrentProcessId())return false;
+ Handle proc(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid));if(!proc.ok()||!SameUser(pid,proc.h)||WaitForSingleObject(proc.h,0)!=WAIT_TIMEOUT)return false;
+ FILETIME c{},ex{},k{},u{};auto a=ReadCpu();if(!GetProcessTimes(proc.h,&c,&ex,&k,&u))return false;uint64_t t0=Ft(k)+Ft(u),born=Ft(c);
+ if(!WaitSample(cancel)||!GetProcessTimes(proc.h,&c,&ex,&k,&u)||Ft(c)!=born||WaitForSingleObject(proc.h,0)!=WAIT_TIMEOUT)return false;
+ auto b=ReadCpu();uint64_t t1=Ft(k)+Ft(u);if(t1<t0)return false;
+ return CpuPressure(CpuPercent(a,b))&&CpuContribution(a,b,t1-t0)>=5.;
+}
 static DWORD ForegroundPid(){DWORD pid=0;auto w=GetForegroundWindow();if(w)GetWindowThreadProcessId(w,&pid);return pid;}
 struct FindWindowData{DWORD pid=0;HWND hwnd=nullptr;};
 static BOOL CALLBACK FindMain(HWND h,LPARAM l){auto& d=*reinterpret_cast<FindWindowData*>(l);DWORD p=0;GetWindowThreadProcessId(h,&p);if(p==d.pid&&IsWindowVisible(h)&&IsWindowEnabled(h)&&!GetWindow(h,GW_OWNER)){d.hwnd=h;return FALSE;}return TRUE;}
@@ -99,7 +114,10 @@ CloseResult CloseApprovedPid(DWORD pid,const App& a,DWORD protectedPid,const std
  ULONGLONG until=GetTickCount64()+timeoutMs;do{if(WaitForSingleObject(proc.h,100)==WAIT_OBJECT_0)return CloseResult::Exited;if(cancel)break;}while(GetTickCount64()<until);
  return CloseResult::Pending;
 }
-ActionResult ReleaseApproved(const Profile& profile,DWORD protectedPid,const std::atomic_bool& cancel,const std::function<bool()>& stillNeeded){
+bool IsGeneralScene(const Profile& p){return p.engine==L"Game"||p.engine==L"Application";}
+bool IsProtectedTarget(const Profile& p,const App& app){return IsGeneralScene(p)&&!p.model.empty()&&Lower(FileName(p.model))==Lower(FileName(app.path));}
+MiB DailyMargin(const Ram& r){return r.valid?std::min<MiB>(4096,std::min<MiB>(r.total/4,std::max<MiB>(1024,r.total/10))):1024;}
+ActionResult ReleaseApproved(const Profile& profile,DWORD protectedPid,const std::atomic_bool& cancel,const std::function<bool()>& stillNeeded,const std::function<bool(DWORD)>& eligible){
  ActionResult r;Handle mutex(CreateMutexW(nullptr,FALSE,L"Local\\ResourceWatcher.SafeAction.v1"));if(!mutex.ok()){r.busy=true;return r;}DWORD m=WaitForSingleObject(mutex.h,0);if(m!=WAIT_OBJECT_0&&m!=WAIT_ABANDONED){r.busy=true;return r;}
  struct Release{HANDLE h;~Release(){ReleaseMutex(h);}} lock{mutex.h};
  if(cancel||profile.approved.empty()||!stillNeeded())return r;
@@ -107,14 +125,14 @@ ActionResult ReleaseApproved(const Profile& profile,DWORD protectedPid,const std
  if(Process32FirstW(snap.h,&e)){do{
   if(cancel){r.cancelled=true;break;}if(r.found>=5)break;
   // No broad matching action: name filter only, exact path/hash/session rechecked below.
-  for(const auto& app:profile.approved)if(Lower(e.szExeFile)==Lower(FileName(app.path))){if(!stillNeeded())return r;++r.found;auto s=CloseApprovedPid(e.th32ProcessID,app,protectedPid,cancel);if(s==CloseResult::Exited)++r.exited;else if(s==CloseResult::Pending)++r.pending;else ++r.skipped;break;}
+  for(const auto& app:profile.approved)if(!IsProtectedTarget(profile,app)&&Lower(e.szExeFile)==Lower(FileName(app.path))){if(!stillNeeded())return r;++r.found;if(eligible&&!eligible(e.th32ProcessID)){++r.skipped;break;}auto s=CloseApprovedPid(e.th32ProcessID,app,protectedPid,cancel);if(s==CloseResult::Exited)++r.exited;else if(s==CloseResult::Pending)++r.pending;else ++r.skipped;break;}
  }while(Process32NextW(snap.h,&e));}return r;
 }
 static bool ValidText(const std::wstring& s,size_t max){return s.size()<=max&&s.find_first_of(L"\r\n") ==std::wstring::npos&&s.find(L'\0')==std::wstring::npos;}
 static bool ValidHash(const std::wstring&s){return s.size()==64&&std::all_of(s.begin(),s.end(),[](wchar_t c){return (c>=L'0'&&c<=L'9')||(c>=L'a'&&c<=L'f');});}
 static std::optional<uint64_t> UInt(const std::wstring&s){if(s.empty()||s.size()>12||!std::all_of(s.begin(),s.end(),[](wchar_t c){return c>=L'0'&&c<=L'9';}))return {};try{return std::stoull(s);}catch(...){return {};}}
 bool SaveProfile(const std::wstring& file,Profile&p){Handle mutex(CreateMutexW(nullptr,FALSE,L"Local\\ResourceWatcher.Profile.v1"));if(!mutex.ok())return false;DWORD wait=WaitForSingleObject(mutex.h,0);if(wait!=WAIT_OBJECT_0&&wait!=WAIT_ABANDONED)return false;struct Release{HANDLE h;~Release(){ReleaseMutex(h);}} lock{mutex.h};Profile old;bool exists=GetFileAttributesW(file.c_str())!=INVALID_FILE_ATTRIBUTES;if(exists&&(!LoadProfile(file,old)||old.revision!=p.revision)||!exists&&p.revision!=0||p.revision>=999999999999ULL)return false;uint64_t next=p.revision+1;
- if(!ValidText(p.model,128)||!ValidText(p.engine,32)||p.approved.size()>3||p.gpuIndex<0||p.gpuIndex>31)return false;
+ if(!ValidText(p.model,512)||!ValidText(p.engine,32)||p.approved.size()>3||p.gpuIndex<0||p.gpuIndex>31)return false;
  for(auto&a:p.approved)if(!SafeExecutable(a.path)||!ValidHash(a.sha))return false;
  std::wostringstream o;o<<L"RWPROFILE2\n"<<next<<L"\n"<<p.model<<L"\n"<<p.engine<<L"\n"<<p.budget.ram<<L"\n"<<p.budget.vram<<L"\n"<<p.budget.osFloor<<L"\n"<<p.budget.gpuFloor<<L"\n"<<p.budget.weights<<L"\n"<<(p.budget.running?1:0)<<L"\n"<<p.gpuIndex<<L"\n"<<p.approved.size()<<L"\n";for(auto&a:p.approved)o<<a.path<<L"\n"<<a.sha<<L"\n";
  std::wstring data=o.str(),tmp=file+L"."+std::to_wstring(GetCurrentProcessId())+L".tmp";DATA_BLOB raw{static_cast<DWORD>(data.size()*sizeof(wchar_t)),reinterpret_cast<BYTE*>(data.data())},sealed{};if(!CryptProtectData(&raw,L"ResourceWatcher local profile",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&sealed))return false;HANDLE h=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);if(h==INVALID_HANDLE_VALUE){LocalFree(sealed.pbData);return false;}DWORD n=0,len=sealed.cbData;bool ok=WriteFile(h,sealed.pbData,len,&n,nullptr)&&n==len&&FlushFileBuffers(h);CloseHandle(h);LocalFree(sealed.pbData);if(ok)ok=MoveFileExW(tmp.c_str(),file.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)!=FALSE;if(!ok)DeleteFileW(tmp.c_str());else p.revision=next;return ok;
@@ -122,7 +140,7 @@ bool SaveProfile(const std::wstring& file,Profile&p){Handle mutex(CreateMutexW(n
 bool LoadProfile(const std::wstring& file,Profile& p){
  Handle h(CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));if(!h.ok())return false;BY_HANDLE_FILE_INFORMATION fi{};LARGE_INTEGER size{};if(!GetFileInformationByHandle(h.h,&fi)||(fi.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)||!GetFileSizeEx(h.h,&size)||size.QuadPart<=0||size.QuadPart>16384)return false;
  std::vector<BYTE> enc(static_cast<size_t>(size.QuadPart));DWORD n=0;if(!ReadFile(h.h,enc.data(),static_cast<DWORD>(size.QuadPart),&n,nullptr)||n!=size.QuadPart)return false;DATA_BLOB input{n,enc.data()},out{};if(!CryptUnprotectData(&input,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out))return false;if(!out.cbData||out.cbData>8192||out.cbData%2){LocalFree(out.pbData);return false;}std::wstring raw(reinterpret_cast<wchar_t*>(out.pbData),out.cbData/2);LocalFree(out.pbData);
- std::wistringstream in(raw);auto line=[&](){std::wstring t;std::getline(in,t);return t;};if(line()!=L"RWPROFILE2")return false;Profile c;auto rev=UInt(line());if(!rev||!*rev)return false;c.revision=*rev;c.model=line();c.engine=line();if(!ValidText(c.model,128)||!ValidText(c.engine,32))return false;
+ std::wistringstream in(raw);auto line=[&](){std::wstring t;std::getline(in,t);return t;};if(line()!=L"RWPROFILE2")return false;Profile c;auto rev=UInt(line());if(!rev||!*rev)return false;c.revision=*rev;c.model=line();c.engine=line();if(!ValidText(c.model,512)||!ValidText(c.engine,32))return false;
  auto ram=UInt(line()),vram=UInt(line()),os=UInt(line()),gpu=UInt(line()),weights=UInt(line()),running=UInt(line()),idx=UInt(line()),count=UInt(line());if(!ram||!vram||!os||!gpu||!weights||!running||!idx||!count||*count>3||*idx>31||*running>1||*ram>65536*GiB||*vram>65536*GiB||*os>65536*GiB||*gpu>65536*GiB||*weights>65536*GiB)return false;
  c.budget={*ram,*vram,*os,*gpu,*weights,*running==1};c.gpuIndex=static_cast<int>(*idx);
  for(uint64_t i=0;i<*count;i++){App a{line(),line()};if(!SafeExecutable(a.path)||!ValidHash(a.sha))return false;c.approved.push_back(a);}std::wstring extra;if(std::getline(in,extra))return false;p=c;return true;
@@ -140,7 +158,7 @@ GpuReport ProbeNvidia(const std::atomic_bool& cancel){
  if(!CreatePipe(&rd,&wr,&sa,0)){report.error=L"显存查询失败";return report;}Handle read(rd),write(wr);SetHandleInformation(read.h,HANDLE_FLAG_INHERIT,0);
  Handle nul(CreateFileW(L"NUL",GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr));
  STARTUPINFOW si{};si.cb=sizeof(si);si.dwFlags=STARTF_USESTDHANDLES;si.hStdOutput=write.h;si.hStdError=write.h;si.hStdInput=nul.h;PROCESS_INFORMATION pi{};
- std::wstring cmd=L"\""+exe+L"\" --query-gpu=index,memory.total,memory.free --format=csv,noheader,nounits";
+ std::wstring cmd=L"\""+exe+L"\" --query-gpu=index,memory.total,memory.free,temperature.gpu,utilization.gpu --format=csv,noheader,nounits";
  Handle job(CreateJobObjectW(nullptr,nullptr));JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;if(!job.ok()||!SetInformationJobObject(job.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits))){report.error=L"查询隔离失败";return report;}if(!CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW|CREATE_SUSPENDED,nullptr,sys,&si,&pi)){report.error=L"显存查询未启动";return report;}Handle process(pi.hProcess),thread(pi.hThread);if(!AssignProcessToJobObject(job.h,process.h)){TerminateProcess(process.h,1);report.error=L"查询隔离失败";return report;}if(ResumeThread(thread.h)==DWORD(-1)){report.error=L"显存查询未启动";return report;}CloseHandle(write.h);write.h=nullptr;
  std::string data;ULONGLONG until=GetTickCount64()+3500;bool timed=false;for(;;){
   DWORD available=0;if(PeekNamedPipe(read.h,nullptr,0,nullptr,&available,nullptr)&&available){char buf[512];DWORD n=0;if(ReadFile(read.h,buf,std::min<DWORD>(available,sizeof(buf)),&n,nullptr))data.append(buf,n);}
@@ -148,7 +166,43 @@ GpuReport ProbeNvidia(const std::atomic_bool& cancel){
   if(WaitForSingleObject(process.h,25)==WAIT_OBJECT_0){while(PeekNamedPipe(read.h,nullptr,0,nullptr,&available,nullptr)&&available&&data.size()<16384){char b[512];DWORD n=0;if(!ReadFile(read.h,b,std::min<DWORD>(available,sizeof(b)),&n,nullptr))break;data.append(b,n);}break;}
  }
  DWORD code=1;GetExitCodeProcess(process.h,&code);if(timed||code!=0||data.size()>16384){report.error=L"显存查询超时或设备不支持";return report;}
- std::istringstream in(data);std::string l;while(std::getline(in,l)&&report.devices.size()<32){std::replace(l.begin(),l.end(),',',' ');std::istringstream s(l);int idx=-1;MiB total=0,free=0;std::string x; if(s>>idx>>total>>free&&!(s>>x)&&idx>=0&&idx<32&&total>0&&free<=total)report.devices.push_back(Gpu{true,idx,total,free});}
- if(report.devices.empty())report.error=L"没有可用的 NVIDIA 显存数据";return report;
+ return ParseNvidiaCsv(data);
+}
+// Only device metadata temperature IOCTL; no sector reads, drive contents or SMART write.
+std::optional<int> ParseDiskTemperature(const void* buf,size_t bytes){
+ if(!buf||bytes<FIELD_OFFSET(STORAGE_TEMPERATURE_DATA_DESCRIPTOR,TemperatureInfo))return {};
+ const auto* d=static_cast<const STORAGE_TEMPERATURE_DATA_DESCRIPTOR*>(buf);
+ const size_t offset=FIELD_OFFSET(STORAGE_TEMPERATURE_DATA_DESCRIPTOR,TemperatureInfo);
+ if(d->Size<offset||d->Size>bytes||d->InfoCount==0||d->InfoCount>32||size_t(d->InfoCount)>(d->Size-offset)/sizeof(STORAGE_TEMPERATURE_INFO))return {};
+ std::optional<int> max;
+ for(USHORT n=0;n<d->InfoCount;++n){int t=d->TemperatureInfo[n].Temperature;if(t>=-40&&t<=125&&(!max||t>*max))max=t;}
+ return max;
+}
+DiskReport ProbeDiskTemperatures(const std::atomic_bool& cancel){
+ DiskReport r;const GUID diskInterface={0x53f56307,0xb6bf,0x11d0,{0x94,0xf2,0x00,0xa0,0xc9,0x1e,0xfb,0x8b}};
+ HDEVINFO devices=SetupDiGetClassDevsW(&diskInterface,nullptr,nullptr,DIGCF_PRESENT|DIGCF_DEVICEINTERFACE);
+ if(devices==INVALID_HANDLE_VALUE)return r;
+ struct CloseDevices{HDEVINFO d;~CloseDevices(){SetupDiDestroyDeviceInfoList(d);}} close{devices};
+ for(DWORD index=0;index<16&&!cancel;++index){
+  SP_DEVICE_INTERFACE_DATA info{};info.cbSize=sizeof(info);if(!SetupDiEnumDeviceInterfaces(devices,nullptr,&diskInterface,index,&info))break;
+  ++r.devices;DWORD len=0;SetupDiGetDeviceInterfaceDetailW(devices,&info,nullptr,0,&len,nullptr);if(len<sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)||len>32768)continue;
+  std::vector<BYTE> detailBuf(len);auto detail=reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(detailBuf.data());detail->cbSize=sizeof(*detail);
+  if(!SetupDiGetDeviceInterfaceDetailW(devices,&info,detail,len,nullptr,nullptr))continue;
+  // Zero requested data-access rights, metadata only. The worker is isolated
+  // from the UI; a stuck device cannot stall the sampler or safety actions.
+  Handle disk(CreateFileW(detail->DevicePath,0,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr));
+  if(!disk.ok())continue;Handle event(CreateEventW(nullptr,TRUE,FALSE,nullptr));if(!event.ok())continue;
+  STORAGE_PROPERTY_QUERY q{};q.PropertyId=StorageDeviceTemperatureProperty;q.QueryType=PropertyStandardQuery;
+  alignas(STORAGE_TEMPERATURE_DATA_DESCRIPTOR) std::array<BYTE,4096> output{};OVERLAPPED ov{};ov.hEvent=event.h;DWORD returned=0;
+  BOOL ok=DeviceIoControl(disk.h,IOCTL_STORAGE_QUERY_PROPERTY,&q,sizeof(q),output.data(),static_cast<DWORD>(output.size()),&returned,&ov);
+  if(!ok&&GetLastError()==ERROR_IO_PENDING){DWORD w=WaitForSingleObject(event.h,700);if(w==WAIT_OBJECT_0)ok=GetOverlappedResult(disk.h,&ov,&returned,FALSE);else{CancelIoEx(disk.h,&ov);GetOverlappedResult(disk.h,&ov,&returned,TRUE);continue;}}
+  if(!ok||returned>output.size())continue;auto t=ParseDiskTemperature(output.data(),returned);if(t){++r.readable;r.maxTemperature=std::max(r.maxTemperature,*t);}
+ }
+ return r;
+}
+GpuReport ParseNvidiaCsv(const std::string& data){
+ GpuReport report;std::istringstream in(data);std::string line;
+ auto integer=[](std::string s)->std::optional<uint64_t>{auto first=s.find_first_not_of(" \t\r");if(first==std::string::npos)return {};auto last=s.find_last_not_of(" \t\r");s=s.substr(first,last-first+1);if(s.empty()||s.size()>12||!std::all_of(s.begin(),s.end(),[](char x){return x>='0'&&x<='9';}))return {};try{return std::stoull(s);}catch(...){return {};}};
+ while(std::getline(in,line)&&report.devices.size()<32){std::vector<std::string> fields;std::istringstream row(line);std::string part;while(std::getline(row,part,',')&&fields.size()<6)fields.push_back(part);if(fields.size()!=5)continue;auto i=integer(fields[0]),t=integer(fields[1]),f=integer(fields[2]),temp=integer(fields[3]),util=integer(fields[4]);if(!i||*i>=32||!t||!*t||!f||*f>*t)continue;Gpu gpu{true,static_cast<int>(*i),*t,*f};if(temp&&*temp<=150)gpu.temperature=static_cast<int>(*temp);if(util&&*util<=100)gpu.utilization=static_cast<int>(*util);report.devices.push_back(gpu);} if(report.devices.empty())report.error=L"没有可用的 NVIDIA 显存数据";return report;
 }
 }

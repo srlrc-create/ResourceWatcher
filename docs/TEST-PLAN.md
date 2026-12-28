@@ -27,3 +27,10 @@ No results are claimed until reproduced. All stress fixtures run in an isolated 
 
 ## Post-core optional AI guard gate
 Add deterministic budget, UMA/non-double-counting, model already loaded, no available/unknown readings, engine timeout/offline, profile target-protection, pressure alert and disabled-zero-poll tests; real Strata 35B small-VRAM workload only with explicit test model, bounded isolated resources. Compare sustained decode speed, hard-page I/O and available RAM, not initial loading speed alone. No guarantees or HDD attribution from disk activity only. See [AI guard feasibility](AI-RESOURCE-GUARD.zh-CN.md).
+
+## 0.2 dashboard / Resource Guard regression
+- Default dashboard, model/game controls hidden until explicit Resource Guard entry.
+- Daily and guard approvals are separate; generic target excluded even if accidentally approved. CPU release requires verified system pressure and a measured high contribution; candidate veto must not send a close.
+- GPU parser preserves unknown and real zero, storage provider bounds descriptors and rejects missing sentinel. Real provider checks report aggregate availability only.
+- Close-to-tray, minimize-to-tray, right-click Exit, Explorer re-registration, fresh tooltip; actual Windows Shell_NotifyIcon registration/modify test and synthetic off-screen hide/restore. Verify visible hover/overflow with user feedback.
+- CPU package and unsupported disks/GPUs still require supported vetted providers; no security-policy changes. Full constrained-machine and long-soak gates remain.
