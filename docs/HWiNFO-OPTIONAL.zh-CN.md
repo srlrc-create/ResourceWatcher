@@ -1,4 +1,4 @@
-# 可选 HWiNFO 温度提供器（0.3.0 预览）
+# 可选 HWiNFO 温度提供器（0.3.2 预览）
 
 这是过渡方案，不是 ResourceWatcher 的必需依赖。软件自身仍用 Windows 原生 CPU、RAM、ACPI、磁盘、NVIDIA 数据接口；只有用户主动选择连接外部温度时才读取第三方本地输出。不会自动下载、安装、启动、修改任何驱动、注册表设置或网络服务器。不会为了获得温度提升 ResourceWatcher 的权限。
 
@@ -15,3 +15,8 @@
 - 第三方方案不等于全独立：它需要用户单独运行提供器，额外常驻开销与兼容性需要测量。长期方向：经过正规代码签名的独立只读温度辅助模块，官方 PawnIO 驱动作为独立用户选择的依赖。
 
 参考：[HWiNFO 官网](https://www.hwinfo.com/download/)、[HWiNFO 授权](https://www.hwinfo.com/licenses/)、[Rainmeter 官方 HWiNFO Gadget 教程](https://docs.rainmeter.net/tips/hwinfo/)、[HWiNFO 作者说明 Gadget 索引](https://www.hwinfo.com/forum/threads/gadget-reporting-volatile-indices.10695/)。
+
+
+0.3.2: Supports exact English and Simplified Chinese sensor labels, both degree-letter and Unicode Celsius/Fahrenheit units. If two CPU package sensors are selected, the higher reading is displayed. Disk coverage is shown explicitly; a subset is not assumed to cover every disk.
+
+0.3.2: Temperature source menu supports explicit, signature-verified HWiNFO launch or connection to an already running provider. Disk temperatures shows cached native and external per-device readings; sources are not merged by guesswork. No provider is started automatically or configured to start at login.

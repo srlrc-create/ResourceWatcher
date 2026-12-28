@@ -182,7 +182,7 @@ ThermalZoneReport ProbeThermalZones(const std::atomic_bool& cancel){
  DWORD bytes=0,count=0;if(PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE,&bytes,&count,nullptr)!=PDH_MORE_DATA||bytes<sizeof(PDH_FMT_COUNTERVALUE_ITEM_W)||bytes>65536||cancel)return r;
  std::vector<BYTE> buffer(bytes);auto entries=reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
  if(PdhGetFormattedCounterArrayW(counter,PDH_FMT_DOUBLE,&bytes,&count,entries)!=ERROR_SUCCESS||count>64||size_t(count)>buffer.size()/sizeof(*entries))return r;
- for(DWORD i=0;i<count&&!cancel;++i){const auto &v=entries[i].FmtValue;if(v.CStatus!=PDH_CSTATUS_VALID_DATA&&v.CStatus!=PDH_CSTATUS_NEW_DATA)continue;auto t=KelvinToCelsius(v.doubleValue);if(t){++r.readable;r.maxTemperature=std::max(r.maxTemperature,*t);}}
+ for(DWORD i=0;i<count&&!cancel;++i){const auto &v=entries[i].FmtValue;if(v.CStatus!=PDH_CSTATUS_VALID_DATA&&v.CStatus!=PDH_CSTATUS_NEW_DATA)continue;auto t=KelvinToCelsius(v.doubleValue);if(t){++r.readable;r.maxTemperature=std::max(r.maxTemperature,*t);r.readings.back().temperature=*t;}}
  return r;
 }
 std::optional<int> ParseNvmeHealthTemperature(const void* buf,size_t bytes){
@@ -224,7 +224,7 @@ DiskReport ProbeDiskTemperatures(const std::atomic_bool& cancel){
  struct CloseDevices{HDEVINFO d;~CloseDevices(){SetupDiDestroyDeviceInfoList(d);}} close{devices};
  for(DWORD index=0;index<16&&!cancel;++index){
   SP_DEVICE_INTERFACE_DATA info{};info.cbSize=sizeof(info);if(!SetupDiEnumDeviceInterfaces(devices,nullptr,&diskInterface,index,&info))break;
-  ++r.devices;DWORD len=0;SetupDiGetDeviceInterfaceDetailW(devices,&info,nullptr,0,&len,nullptr);if(len<sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)||len>32768)continue;
+  ++r.devices;r.readings.push_back({std::to_wstring(index+1),-999});DWORD len=0;SetupDiGetDeviceInterfaceDetailW(devices,&info,nullptr,0,&len,nullptr);if(len<sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)||len>32768)continue;
   std::vector<BYTE> detailBuf(len);auto detail=reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(detailBuf.data());detail->cbSize=sizeof(*detail);
   if(!SetupDiGetDeviceInterfaceDetailW(devices,&info,detail,len,nullptr,nullptr))continue;
   // Zero requested data-access rights, metadata only. The worker is isolated
@@ -235,7 +235,7 @@ DiskReport ProbeDiskTemperatures(const std::atomic_bool& cancel){
   alignas(STORAGE_TEMPERATURE_DATA_DESCRIPTOR) std::array<BYTE,4096> output{};DWORD returned=0;
   std::optional<int> t;if(ReadStorageMetadata(disk.h,&q,sizeof(q),output.data(),static_cast<DWORD>(output.size()),returned,cancel))t=ParseDiskTemperature(output.data(),returned);
   if(!t&&!cancel)t=ProbeNvmeTemperature(disk.h,cancel);
-  if(t){++r.readable;r.maxTemperature=std::max(r.maxTemperature,*t);}
+  if(t){++r.readable;r.maxTemperature=std::max(r.maxTemperature,*t);r.readings.back().temperature=*t;}
  }
  return r;
 }

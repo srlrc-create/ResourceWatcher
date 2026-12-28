@@ -2,7 +2,7 @@
 
 A lightweight, open-source Windows utility for hardware temperature monitoring, real-time resource tracking, and safe one-click resource optimization.
 
-**0.3.0 preview: optional external CPU and disk temperature source.** Native Windows x64 C++17; the default build adds no driver or managed runtime dependency. Still a preview, not a stable hardware-monitoring release.
+**0.3.2 preview: optional HWiNFO CPU and disk temperatures, including Simplified Chinese labels and Unicode Celsius/Fahrenheit units.** Native Windows x64 C++17; the default build adds no driver or managed runtime dependency. Still a preview, not a stable hardware-monitoring release.
 
 ## Everyday use
 - The default homepage reports live CPU, physical RAM, NVIDIA GPU and VRAM usage. Where the device supports the built-in Windows storage query, it reports the highest valid disk sensor temperature and the count of readable disks. Unknown readings are explicitly unavailable, not zero. ACPI platform thermal zones are shown separately (not CPU package). NVMe health metadata is a read-only storage-temperature fallback. Exact CPU package / AMD control temperature and additional disk primary temperature can be displayed through the optional HWiNFO Gadget export, when a separately running signed provider has been selected by the user. The default remains native and driver-free. No third-party binary is bundled. Independent signed sensor host and broad GPU coverage remain future work.
@@ -39,3 +39,4 @@ MPL-2.0. See LICENSE and THIRD-PARTY-NOTICES.md.
 
 ## Release and privacy policy
 [Code signing policy (pre-application)](CODE-SIGNING.md) · [Privacy](PRIVACY.md) · [Uninstall](UNINSTALL.md). Current release candidates are unsigned; the public CI is intended for verifiable preview builds, not a claim of signed release.
+0.3.2 preview adds cached per-device temperature details and explicit HWiNFO connection status. Users may select and explicitly start an independently obtained, valid REALiX-signed HWiNFO64.exe; it is never downloaded or started automatically and its path is retained only for the current session. No device serial numbers or data are logged.
