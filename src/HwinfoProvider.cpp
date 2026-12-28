@@ -27,13 +27,12 @@ std::optional<double> Decimal(std::wstring t){
 std::optional<int> Celsius(const GadgetTemperature& x){
  auto v=Decimal(x.raw);if(!v)return {};std::wstring text=Fold(Trim(x.formatted));
  // Require the vendor-reported unit; never infer temperature merely from a numeric label.
- if(text.size()<2)return {};wchar_t unit=text.back();text.pop_back();text=Trim(text);
- if(text.empty()||text.back()!=L'°'||(unit!=L'c'&&unit!=L'f'))return {};
+ if(text.empty())return {};wchar_t unit=text.back();if(unit==L'\u2103'||unit==L'\u2109'){unit=unit==L'\u2103'?L'c':L'f';}else{ text.pop_back();text=Trim(text);if(text.empty()||text.back()!=L'\u00b0'||(unit!=L'c'&&unit!=L'f'))return {}; }
  double c=unit==L'f'?(*v-32.)*5./9.:*v;if(c< -40.||c>125.)return {};return static_cast<int>(std::lround(c));
 }
 bool CpuGroup(const std::wstring& s){return Starts(s,L"cpu [")||Starts(s,L"cpu:")||s==L"cpu";}
 bool DiskGroup(const std::wstring& s){return Starts(s,L"s.m.a.r.t.");}
-bool RelevantLabel(const std::wstring& s){return s==L"cpu package"||s==L"cpu (tctl/tdie)"||s==L"drive temperature";}
+bool PackageLabel(const std::wstring& s){return s==L"cpu package"||s==L"cpu \u5c01\u88c5";} bool DriveLabel(const std::wstring& s){return s==L"drive temperature"||s==L"\u78c1\u76d8\u6e29\u5ea6";} bool RelevantLabel(const std::wstring& s){return PackageLabel(s)||s==L"cpu (tctl/tdie)"||DriveLabel(s);}
 struct H {HANDLE v=nullptr;explicit H(HANDLE h=nullptr):v(h){}~H(){if(v&&v!=INVALID_HANDLE_VALUE)CloseHandle(v);}H(const H&)=delete;H& operator=(const H&)=delete;};
 std::vector<BYTE> Sid(HANDLE proc){HANDLE t=nullptr;if(!OpenProcessToken(proc,TOKEN_QUERY,&t))return {};H token(t);DWORD n=0;GetTokenInformation(t,TokenUser,nullptr,0,&n);if(!n||n>65536)return {};std::vector<BYTE> b(n);if(!GetTokenInformation(t,TokenUser,b.data(),n,&n))return {};return b;}
 bool SameAccount(HANDLE p){auto a=Sid(GetCurrentProcess()),b=Sid(p);return !a.empty()&&!b.empty()&&EqualSid(reinterpret_cast<TOKEN_USER*>(a.data())->User.Sid,reinterpret_cast<TOKEN_USER*>(b.data())->User.Sid);}
@@ -75,14 +74,15 @@ bool FreshKey(HKEY key){
  auto a=FiletimeU64(last),b=FiletimeU64(now);return a<=b+50000000ULL&&a+450000000ULL>=b;
 }
 }
+bool VerifyHwinfoExecutable(const std::wstring& path){return Fold(FileName(path))==L"hwinfo64.exe"&&TrustedProvider(path);}
 HwTempReport ParseGadgetTemperatures(const std::vector<GadgetTemperature>& values){
- HwTempReport r;std::set<std::wstring> disks;
+ HwTempReport r;std::vector<std::wstring> diskKeys;
  for(const auto& x:values){auto group=Fold(Trim(x.sensor)),label=Fold(Trim(x.label));if(!RelevantLabel(label))continue;auto v=Celsius(x);if(!v)continue;
-  if(CpuGroup(group)&&label==L"cpu package"){r.cpuKnown=true;if(!r.cpuPackage){r.cpuTemperature=*v;r.cpuPackage=true;}else r.cpuTemperature=std::max(r.cpuTemperature,*v);}
+  if(CpuGroup(group)&&PackageLabel(label)){r.cpuKnown=true;if(!r.cpuPackage){r.cpuTemperature=*v;r.cpuPackage=true;}else r.cpuTemperature=std::max(r.cpuTemperature,*v);}
   else if(CpuGroup(group)&&label==L"cpu (tctl/tdie)"&&!r.cpuPackage){r.cpuKnown=true;r.cpuTemperature=std::max(r.cpuTemperature,*v);}
-  else if(DiskGroup(group)&&label==L"drive temperature"){disks.insert(group);r.diskMax=std::max(r.diskMax,*v);}
+  else if(DiskGroup(group)&&DriveLabel(label)){auto it=std::find(diskKeys.begin(),diskKeys.end(),group);if(it==diskKeys.end()){if(diskKeys.size()>=16)continue;diskKeys.push_back(group);auto name=Trim(x.sensor);if(name.size()>120)name.resize(120);for(auto& ch:name)if(ch<32||ch==127)ch=L' ';r.readings.push_back({std::move(name),*v});}else{auto i=static_cast<size_t>(it-diskKeys.begin());r.readings[i].temperature=std::max(r.readings[i].temperature,*v);}r.diskMax=std::max(r.diskMax,*v);}
  }
- r.disks=static_cast<unsigned>(disks.size());return r;
+ r.disks=static_cast<unsigned>(r.readings.size());return r;
 }
 HwTempReport ProbeHwinfoGadget(const std::atomic_bool& cancel){
  HwTempReport result;if(!RealProviderRunning(cancel))return result;result.producerVerified=true;
